@@ -17,23 +17,26 @@ End-to-end pipeline — **100% free**: research low-competition niches → extra
 
 ## Setup
 
-### 1. Install Python dependencies
+### 1. Pull Ollama models
+```bash
+ollama pull llava     # vision model for design analysis (~4 GB)
+ollama pull llama3    # text model for listing copy (~4 GB)
+```
+
+### 2. Install Python dependencies
 ```bash
 pip install -r requirements.txt
 playwright install chromium
 ```
 
-### 2. Install Ollama (local AI — recommended)
-```bash
-# Download from https://ollama.com then:
-ollama pull llava     # vision model for design analysis (~4 GB)
-ollama pull llama3    # text model for listing copy (~4 GB)
-```
-
 ### 3. Configure
 ```bash
 cp .env.example .env
-# Edit .env — for Ollama defaults, only add your Amazon email/password
+```
+Open `.env` and fill in your Amazon login — everything else works out of the box:
+```
+AMAZON_EMAIL=you@example.com
+AMAZON_PASSWORD=your_password
 ```
 
 ### 4. Optional: Google Gemini instead of Ollama (no GPU needed)
@@ -84,7 +87,7 @@ python main.py upload output/csv/merch_designs_xxx.csv --no-headless
 | 2 | `image_extractor.py` | Downloads image, removes background, crops to design |
 | 3 | `prompt_generator.py` | Ollama LLaVA / Gemini vision → image generation prompt |
 | 4 | `image_generator.py` | Pollinations.ai / HuggingFace → 4500×5400 transparent PNG |
-| 5 | `listing_generator.py` | Ollama Llama3 / Gemini → title, brand, 5 bullets, description |
+| 5 | `listing_generator.py` | Ollama Llama 3 / Gemini → title, brand, 5 bullets, description |
 | 6 | `csv_exporter.py` | Exports all data to timestamped CSV |
 | 7 | `amazon_uploader.py` | Playwright automates upload to merch.amazon.com |
 
