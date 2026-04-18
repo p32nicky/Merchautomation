@@ -1,26 +1,28 @@
 """
-Generate a new design image from a prompt using DALL-E 3 or Stability AI,
-then format it to Amazon Merch on Demand specs:
-  - 4500 x 5400 px
-  - 300 DPI
-  - PNG with transparent background
-  - Max 25 MB
+Generate a new design image from a prompt — all free options.
+
+IMAGE_GENERATOR env var selects the backend:
+  "pollinations"  (default) — pollinations.ai, no account/key needed, uses Flux
+  "huggingface"             — Hugging Face Inference API free tier (needs free account)
+
+Output is formatted to Amazon Merch on Demand specs:
+  4500 × 5400 px · 300 DPI · PNG · transparent background
 """
 
 import io
 import logging
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Optional
-import base64
 
 import httpx
 from PIL import Image
 
 from config import (
-    OPENAI_API_KEY,
-    STABILITY_API_KEY,
     IMAGE_GENERATOR,
+    HF_API_KEY,
+    HF_MODEL,
     MERCH_WIDTH,
     MERCH_HEIGHT,
     MERCH_DPI,
@@ -34,41 +36,31 @@ logger = logging.getLogger(__name__)
 # Format helpers
 # ---------------------------------------------------------------------------
 
-def format_for_merch(
-    img: Image.Image,
-    remove_bg: bool = True,
-    design_scale: float = 0.75,
-) -> Image.Image:
+def format_for_merch(img: Image.Image, design_scale: float = 0.75) -> Image.Image:
     """
-    Place a design onto a transparent 4500x5400 canvas at Amazon Merch specs.
-
-    design_scale: how much of the canvas width the design should occupy (0-1).
+    Remove background then place design onto a transparent 4500×5400 canvas.
+    Design is centred horizontally and placed in the upper ⅔ of the canvas.
     """
-    if remove_bg:
-        try:
-            from rembg import remove as rembg_remove
-            buf = io.BytesIO()
-            img.convert("RGBA").save(buf, format="PNG")
-            result = rembg_remove(buf.getvalue())
-            img = Image.open(io.BytesIO(result)).convert("RGBA")
-        except ImportError:
-            logger.warning("rembg not available; skipping background removal")
-        except Exception as e:
-            logger.warning("Background removal failed: %s", e)
+    try:
+        from rembg import remove as rembg_remove
+        buf = io.BytesIO()
+        img.convert("RGBA").save(buf, format="PNG")
+        result = rembg_remove(buf.getvalue())
+        img = Image.open(io.BytesIO(result)).convert("RGBA")
+    except ImportError:
+        logger.warning("rembg not installed — skipping background removal")
+        img = img.convert("RGBA")
+    except Exception as e:
+        logger.warning("Background removal failed: %s", e)
+        img = img.convert("RGBA")
 
     canvas = Image.new("RGBA", (MERCH_WIDTH, MERCH_HEIGHT), (0, 0, 0, 0))
-
     max_w = int(MERCH_WIDTH * design_scale)
     max_h = int(MERCH_HEIGHT * design_scale)
     img.thumbnail((max_w, max_h), Image.LANCZOS)
-
-    # Centre horizontally, place in upper 2/3 of canvas
     x = (MERCH_WIDTH - img.width) // 2
     y = int(MERCH_HEIGHT * 0.12)
-    canvas.paste(img, (x, y), img if img.mode == "RGBA" else None)
-
-    # Embed DPI metadata
-    canvas.info["dpi"] = (MERCH_DPI, MERCH_DPI)
+    canvas.paste(img, (x, y), img)
     return canvas
 
 
@@ -77,64 +69,57 @@ def save_merch_image(img: Image.Image, filename: str, output_dir: Optional[Path]
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / filename
     img.save(str(path), format="PNG", dpi=(MERCH_DPI, MERCH_DPI))
-
     size_mb = path.stat().st_size / (1024 * 1024)
     if size_mb > 25:
-        logger.warning("File %.1f MB exceeds Amazon 25 MB limit — consider optimising", size_mb)
+        logger.warning("File %.1f MB exceeds Amazon 25 MB limit", size_mb)
     else:
         logger.info("Saved Merch image: %s (%.1f MB)", path, size_mb)
     return path
 
 
 # ---------------------------------------------------------------------------
-# DALL-E 3 generator
+# Pollinations.ai — completely free, no API key, uses Flux model
 # ---------------------------------------------------------------------------
 
-def _generate_dalle(prompt: str) -> Image.Image:
-    import openai
-    client = openai.OpenAI(api_key=OPENAI_API_KEY)
-    logger.info("Calling DALL-E 3…")
-    response = client.images.generate(
-        model="dall-e-3",
-        prompt=prompt,
-        size="1024x1024",
-        quality="hd",
-        n=1,
-        response_format="b64_json",
+def _generate_pollinations(prompt: str) -> Image.Image:
+    """
+    Calls pollinations.ai image API — free, no account needed.
+    Returns a 1024×1024 PNG.
+    """
+    encoded = urllib.parse.quote(prompt)
+    # Using Flux model; add nologo=true to suppress watermark, seed for reproducibility
+    url = (
+        f"https://image.pollinations.ai/prompt/{encoded}"
+        "?width=1024&height=1024&model=flux&nologo=true&enhance=true"
     )
-    b64 = response.data[0].b64_json
-    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGBA")
-
-
-# ---------------------------------------------------------------------------
-# Stability AI generator
-# ---------------------------------------------------------------------------
-
-def _generate_stability(prompt: str) -> Image.Image:
-    url = "https://api.stability.ai/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image"
-    headers = {
-        "Authorization": f"Bearer {STABILITY_API_KEY}",
-        "Accept": "application/json",
-    }
-    payload = {
-        "text_prompts": [
-            {"text": prompt, "weight": 1.0},
-            {"text": "blurry, low quality, watermark, text, signature, copyright", "weight": -1.0},
-        ],
-        "cfg_scale": 7,
-        "height": 1024,
-        "width": 1024,
-        "steps": 40,
-        "samples": 1,
-    }
-    logger.info("Calling Stability AI…")
-    with httpx.Client(timeout=120) as client:
-        resp = client.post(url, headers=headers, json=payload)
+    logger.info("Calling Pollinations.ai (free)…")
+    with httpx.Client(timeout=120, follow_redirects=True) as client:
+        resp = client.get(url)
         resp.raise_for_status()
-        data = resp.json()
+    return Image.open(io.BytesIO(resp.content)).convert("RGBA")
 
-    b64 = data["artifacts"][0]["base64"]
-    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGBA")
+
+# ---------------------------------------------------------------------------
+# Hugging Face Inference API — free tier (requires free account + token)
+# ---------------------------------------------------------------------------
+
+def _generate_huggingface(prompt: str) -> Image.Image:
+    api_url = f"https://api-inference.huggingface.co/models/{HF_MODEL}"
+    headers = {"Authorization": f"Bearer {HF_API_KEY}"} if HF_API_KEY else {}
+    payload = {
+        "inputs": prompt,
+        "parameters": {"negative_prompt": "blurry, watermark, text, low quality, signature"},
+    }
+    logger.info("Calling Hugging Face Inference API (%s)…", HF_MODEL)
+    with httpx.Client(timeout=120) as client:
+        resp = client.post(api_url, headers=headers, json=payload)
+        if resp.status_code == 503:
+            # Model is loading — wait and retry once
+            logger.info("Model loading, waiting 20s…")
+            time.sleep(20)
+            resp = client.post(api_url, headers=headers, json=payload)
+        resp.raise_for_status()
+    return Image.open(io.BytesIO(resp.content)).convert("RGBA")
 
 
 # ---------------------------------------------------------------------------
@@ -148,21 +133,19 @@ def generate_design(
     retries: int = 2,
 ) -> Optional[Path]:
     """
-    Generate a design from prompt, format to Amazon Merch specs, save and return path.
-
-    Uses IMAGE_GENERATOR env var to choose 'dalle' or 'stability'.
+    Generate design image, format to Amazon Merch specs, save and return path.
+    Retries with exponential backoff on failure.
     """
     last_err = None
     for attempt in range(1, retries + 2):
         try:
-            if IMAGE_GENERATOR.lower() == "stability":
-                raw_img = _generate_stability(prompt)
+            if IMAGE_GENERATOR == "huggingface":
+                raw_img = _generate_huggingface(prompt)
             else:
-                raw_img = _generate_dalle(prompt)
+                raw_img = _generate_pollinations(prompt)
 
             merch_img = format_for_merch(raw_img)
-            filename = f"{asin_ref}_generated.png"
-            return save_merch_image(merch_img, filename, output_dir)
+            return save_merch_image(merch_img, f"{asin_ref}_generated.png", output_dir)
 
         except Exception as e:
             last_err = e
