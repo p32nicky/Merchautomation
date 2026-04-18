@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+output/images/
+output/raw_images/
+output/csv/
+*.png
+*.jpg
+*.jpeg
